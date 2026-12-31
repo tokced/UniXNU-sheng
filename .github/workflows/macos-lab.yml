@@ -20,7 +20,7 @@ on:
         description: UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)
         type: choice
         options: ["all", "8gb", "12gb", "16gb"]
-        default: "all"
+        default: "16gb"
       root_storage:
         description: Build the userdata root image
         type: boolean
@@ -57,14 +57,28 @@ jobs:
       UNIXNU_IPSW_JOBS: 16
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
-      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+      UNIXNU_UNIQUE_CHIP_ID: "00000001"
+      # Public installation seed only, like the upstream package workflow.
+      # Do not embed a private account credential or per-device identifier in artifacts.
+      UNIXNU_LAB_PASSWORD: ${{ 'password' }}
     steps:
       - name: Check out device sources
         uses: actions/checkout@v4
         with:
           path: device
           submodules: recursive
+
+      - name: Check the 16 GiB dual-boot target and select unixnu only
+        working-directory: device
+        env:
+          RAM: ${{ inputs.ram }}
+          PAGE_SIZE: ${{ inputs.page_size }}
+        run: |
+          set -eu
+          test "$RAM" = 16gb && test "$PAGE_SIZE" = 16k || exit 1
+          test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
+          git -C drivers/ShengUfs apply "$PWD/.github/sheng-unixnu-only.patch"
+          printf '%s  %s\n' 511a10329cc240a6fd2a006b09c438b8b4ec296b10ff4e5da010825e38b1f807 drivers/ShengUfs/RootLayout.h | shasum -a 256 -c -
 
       - name: Resolve refs and build target
         id: refs
@@ -185,13 +199,12 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-v112-dual512-data486-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-v112-dual512-data486-v1-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
@@ -243,7 +256,7 @@ jobs:
               + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
               + os.environ['PAGE_SIZE'].encode()
           )
-          key = f"sheng-macos27-kernel-v2-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
+          key = f"sheng-v112-dual512-kernel-v1-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('key=' + key + '\n')
           PYTHON
@@ -266,6 +279,9 @@ jobs:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
         run: |
+          test "$(git rev-parse HEAD)" = 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
+          test "$(git -C ../NativeMetal rev-parse HEAD)" = 2ff51c48d99817a3ae586108388e8a3af4cd219b
+          test "$(git -C ../uefi-sheng rev-parse HEAD)" = f8cd5789f33614fabee0901fbb512b050efbaa58
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           if [ '${{ inputs.root_storage }}' = true ]; then
@@ -278,6 +294,7 @@ jobs:
         id: build-images
         working-directory: device
         run: |
+          printf '%s  %s\n' 511a10329cc240a6fd2a006b09c438b8b4ec296b10ff4e5da010825e38b1f807 drivers/ShengUfs/RootLayout.h | shasum -a 256 -c -
           scripts/package.sh \
             --os macos-27 \
             --page-size "${{ inputs.page_size }}" \
@@ -308,6 +325,11 @@ jobs:
           BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
+          test -s "$WORK_DIR/boot/boot-16gb.img"
+          if [ "$BUILD_ROOT_STORAGE" = true ]; then
+            test -s "$WORK_DIR/userdata/userdata-root.img"
+            test -s "$WORK_DIR/userdata/userdata-root.json"
+          fi
           mkdir -p artifacts
           cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts/
           [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts/
@@ -318,7 +340,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-${{ inputs.page_size }}
+          name: sheng-16gb-dual512-data486-${{ inputs.page_size }}
           path: artifacts/
           compression-level: 0
           retention-days: 1
@@ -338,12 +360,11 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-v112-dual512-data486-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
